@@ -2,6 +2,8 @@
 
 一棵**可交互的 3D 粒子圣诞树** —— 纯前端、单文件、零依赖、可直接静态托管。
 
+**在线体验：<https://01toukui.github.io/christmas-tree-v17.6/>**
+
 ![preview](preview.png)
 
 ## 交互方式
