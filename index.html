@@ -395,7 +395,7 @@
         x:rand()*W, y:rand()*H,
         r:big?(0.9+rand()*0.9):(0.35+rand()*0.75),
         a:big?(0.75+rand()*0.25):(0.20+rand()*0.55),
-        sp:0.8+rand()*2.6, ph:rand()*TAU,
+        sp:1.7+rand()*5.2, ph:rand()*TAU,
         big:big, warm:rand()<0.15
       });
     }
@@ -710,7 +710,7 @@
 
   /* ---------------- 背景音乐（Web Audio 合成，零外部资源） ---------------- */
   var actx=null, musicOn=true, musicBus=null, musicTimer=null;
-  var BEAT=0.26;                 /* 八分音符时长 */
+  var BEAT=0.24;                 /* 八分音符时长 */
   var score=null, evIdx=0, loopStartT=0;
 
   function midi2f(m){ return 440*Math.pow(2,(m-69)/12); }
@@ -731,21 +731,25 @@
     return b;
   }
 
-  /* Jingle Bells（公有领域），[midi, 八分音符数] */
+  /* 《圣诞星》原创小曲：五声音阶 + 钟琴，8 小节约 15 秒一循环 */
   function buildScore(){
-    var E=64,G=67,C=60,D=62,F=65;
+    var G4=67,A4=69,C5=72,D5=74,E5=76,G5=79,A5=81,C6=84;
     var M=[
-      [E,2],[E,2],[E,4],  [E,2],[E,2],[E,4],  [E,2],[G,2],[C,2],[D,2],  [E,8],
-      [F,2],[F,2],[F,2],[F,2],  [F,2],[E,2],[E,2],[E,2],  [E,2],[D,2],[D,2],[E,2],  [D,4],[G,4],
-      [E,2],[E,2],[E,4],  [E,2],[E,2],[E,4],  [E,2],[G,2],[C,2],[D,2],  [E,8],
-      [F,2],[F,2],[F,2],[F,2],  [F,2],[E,2],[E,2],[E,2],  [G,2],[G,2],[F,2],[D,2],  [C,8]
+      [G4,2],[A4,1],[C5,3],[D5,2],
+      [E5,4],[D5,2],[C5,2],
+      [A4,2],[C5,2],[D5,2],[E5,2],
+      [G5,4],[E5,2],[D5,2],
+      [C5,3],[D5,1],[E5,2],[G5,2],
+      [A5,4],[G5,2],[E5,2],
+      [D5,2],[E5,2],[G5,2],[A5,2],
+      [C6,4],[0,4]
     ];
-    var BARS=[36,36,36,36, 41,36,38,43, 36,36,36,36, 41,36,43,36];
+    var BARS=[36,33,41,43,36,33,41,36];      /* C  Am  F  G  C  Am  F  C */
     var ev=[], t=0, e8=0, bar=0, i;
     for(i=0;i<M.length;i++){
-      ev.push({t:t,kind:'bell',f:midi2f(M[i][0]),v:0.19});
-      if(e8%2===0) ev.push({t:t,kind:'jingle',v:0.055});
-      if(e8%8===0){ ev.push({t:t,kind:'bass',f:midi2f(BARS[bar%BARS.length]),v:0.13}); bar++; }
+      if(M[i][0]>0) ev.push({t:t,kind:'bell',f:midi2f(M[i][0]),v:0.15});
+      if(e8%2===0) ev.push({t:t,kind:'jingle',v:0.030});
+      if(e8%8===0){ ev.push({t:t,kind:'bass',f:midi2f(BARS[bar%BARS.length]),v:0.085}); bar++; }
       t+=M[i][1]*BEAT; e8+=M[i][1];
     }
     ev.sort(function(a,b){ return a.t-b.t || (a.kind==='bass'?-1:1); });
@@ -794,9 +798,13 @@
     var AC=window.AudioContext||window.webkitAudioContext;
     if(!AC) return null;
     try{ actx=new AC(); }catch(e){ return null; }
-    var master=actx.createGain(); master.gain.value=0; master.connect(actx.destination);
+    var master=actx.createGain(); master.gain.value=0;
+    var comp=actx.createDynamicsCompressor();
+    comp.threshold.value=-20; comp.knee.value=14; comp.ratio.value=3;
+    comp.attack.value=0.004; comp.release.value=0.28;
+    master.connect(comp); comp.connect(actx.destination);
     var conv=actx.createConvolver(); conv.buffer=makeIR(actx,1.9);
-    var wet=actx.createGain(); wet.gain.value=0.32; conv.connect(wet); wet.connect(master);
+    var wet=actx.createGain(); wet.gain.value=0.30; conv.connect(wet); wet.connect(master);
     var dry=actx.createGain(); dry.gain.value=0.85; dry.connect(master);
     musicBus={master:master, dry:dry, wet:conv, noise:makeNoise(actx)};
     score=buildScore();
@@ -834,17 +842,20 @@
     musicBus.master.gain.cancelScheduledValues(now);
     musicBus.master.gain.setValueAtTime(musicBus.master.gain.value,now);
     if(on){
-      musicBus.master.gain.linearRampToValueAtTime(0.66,now+1.1);
+      musicBus.master.gain.linearRampToValueAtTime(0.42,now+0.9);
       if(loopStartT<now) { loopStartT=now+0.10; evIdx=0; }
+      if(ac.state==='suspended'){ try{ ac.resume(); }catch(e){} }
     }else{
       musicBus.master.gain.linearRampToValueAtTime(0,now+0.30);
     }
   }
 
-  /* 浏览器策略：首次用户手势后才能出声，这里自动起播一次 */
-  function firstGesture(){
+  /* 浏览器策略：首次用户手势后才能出声；按钮自己处理点击，避免开了又被切成关 */
+  function firstGesture(e){
+    var tg=e&&e.target;
+    if(tg&&tg.closest&&tg.closest('[data-act]')) return;
     if(!actx && musicOn) setMusic(true);
-    else if(actx && actx.state==='suspended' && musicOn){ try{ actx.resume(); }catch(e){} }
+    else if(actx && actx.state==='suspended' && musicOn){ try{ actx.resume(); }catch(err){} }
   }
   window.addEventListener('pointerdown',firstGesture,{passive:true});
   window.addEventListener('touchstart',firstGesture,{passive:true});
@@ -870,10 +881,11 @@
         btn.classList.toggle('on',autoRotate);
         btn.classList.toggle('off',!autoRotate);
       }else if(act==='music'){
-        setMusic(!musicOn);
+        if(!actx){ musicOn=true; setMusic(true); }
+        else { setMusic(!musicOn); }
         btn.classList.toggle('on',musicOn);
         btn.classList.toggle('off',!musicOn);
-        if(musicOn) toast('音乐已开启');
+        toast(musicOn?'音乐已开启':'音乐已关闭');
       }else if(act==='wish'){
         var p=proj(0,0.96,0);
         burst(p.sx,p.sy,80,240,[C_WHITE,C_STAR,C_CREAM,C_ICE]);
