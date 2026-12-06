@@ -105,6 +105,7 @@
   <button data-act="snow" class="on" type="button">雪</button>
   <button data-act="rotate" class="on" type="button">自转</button>
   <button data-act="wish" type="button">许愿</button>
+  <button data-act="music" class="on" type="button">音乐</button>
   <button data-act="shot" type="button">存图</button>
 </div>
 
@@ -707,6 +708,148 @@
     if(e.key==='-') zoom=clamp(zoom/1.08,0.6,2.2);
   });
 
+  /* ---------------- 背景音乐（Web Audio 合成，零外部资源） ---------------- */
+  var actx=null, musicOn=true, musicBus=null, musicTimer=null;
+  var BEAT=0.26;                 /* 八分音符时长 */
+  var score=null, evIdx=0, loopStartT=0;
+
+  function midi2f(m){ return 440*Math.pow(2,(m-69)/12); }
+
+  function makeNoise(ac){
+    var len=Math.floor(ac.sampleRate*2);
+    var b=ac.createBuffer(1,len,ac.sampleRate), d=b.getChannelData(0);
+    for(var i=0;i<len;i++) d[i]=Math.random()*2-1;
+    return b;
+  }
+  function makeIR(ac,sec){
+    var len=Math.floor(ac.sampleRate*sec);
+    var b=ac.createBuffer(2,len,ac.sampleRate);
+    for(var ch=0;ch<2;ch++){
+      var d=b.getChannelData(ch);
+      for(var i=0;i<len;i++) d[i]=(Math.random()*2-1)*Math.pow(1-i/len,2.8);
+    }
+    return b;
+  }
+
+  /* Jingle Bells（公有领域），[midi, 八分音符数] */
+  function buildScore(){
+    var E=64,G=67,C=60,D=62,F=65;
+    var M=[
+      [E,2],[E,2],[E,4],  [E,2],[E,2],[E,4],  [E,2],[G,2],[C,2],[D,2],  [E,8],
+      [F,2],[F,2],[F,2],[F,2],  [F,2],[E,2],[E,2],[E,2],  [E,2],[D,2],[D,2],[E,2],  [D,4],[G,4],
+      [E,2],[E,2],[E,4],  [E,2],[E,2],[E,4],  [E,2],[G,2],[C,2],[D,2],  [E,8],
+      [F,2],[F,2],[F,2],[F,2],  [F,2],[E,2],[E,2],[E,2],  [G,2],[G,2],[F,2],[D,2],  [C,8]
+    ];
+    var BARS=[36,36,36,36, 41,36,38,43, 36,36,36,36, 41,36,43,36];
+    var ev=[], t=0, e8=0, bar=0, i;
+    for(i=0;i<M.length;i++){
+      ev.push({t:t,kind:'bell',f:midi2f(M[i][0]),v:0.19});
+      if(e8%2===0) ev.push({t:t,kind:'jingle',v:0.055});
+      if(e8%8===0){ ev.push({t:t,kind:'bass',f:midi2f(BARS[bar%BARS.length]),v:0.13}); bar++; }
+      t+=M[i][1]*BEAT; e8+=M[i][1];
+    }
+    ev.sort(function(a,b){ return a.t-b.t || (a.kind==='bass'?-1:1); });
+    return {events:ev, loop:t};
+  }
+
+  function bellNode(t,f,vol){
+    var ac=actx;
+    function voice(mult,amp,dec){
+      var o=ac.createOscillator(), g=ac.createGain();
+      o.type='sine'; o.frequency.value=f*mult;
+      g.gain.setValueAtTime(0,t);
+      g.gain.linearRampToValueAtTime(vol*amp,t+0.005);
+      g.gain.exponentialRampToValueAtTime(0.0006,t+dec);
+      o.connect(g); g.connect(musicBus.dry); g.connect(musicBus.wet);
+      o.start(t); o.stop(t+dec+0.04);
+    }
+    voice(1,1.0,1.05);
+    voice(3.0,0.20,0.38);
+    voice(5.6,0.07,0.20);
+  }
+  function bassNode(t,f,vol){
+    var ac=actx, o=ac.createOscillator(), g=ac.createGain(), lp=ac.createBiquadFilter();
+    o.type='triangle'; o.frequency.value=f;
+    lp.type='lowpass'; lp.frequency.value=900;
+    g.gain.setValueAtTime(0,t);
+    g.gain.linearRampToValueAtTime(vol,t+0.02);
+    g.gain.exponentialRampToValueAtTime(0.0006,t+1.3);
+    o.connect(lp); lp.connect(g); g.connect(musicBus.dry); g.connect(musicBus.wet);
+    o.start(t); o.stop(t+1.4);
+  }
+  function jingleNode(t,vol){
+    var ac=actx, s=ac.createBufferSource();
+    s.buffer=musicBus.noise;
+    var bp=ac.createBiquadFilter(); bp.type='bandpass'; bp.frequency.value=6400; bp.Q.value=1.2;
+    var g=ac.createGain();
+    g.gain.setValueAtTime(0,t);
+    g.gain.linearRampToValueAtTime(vol,t+0.004);
+    g.gain.exponentialRampToValueAtTime(0.0005,t+0.13);
+    s.connect(bp); bp.connect(g); g.connect(musicBus.dry); g.connect(musicBus.wet);
+    s.start(t,Math.random()*1.2); s.stop(t+0.2);
+  }
+
+  function audioInit(){
+    if(actx) return actx;
+    var AC=window.AudioContext||window.webkitAudioContext;
+    if(!AC) return null;
+    try{ actx=new AC(); }catch(e){ return null; }
+    var master=actx.createGain(); master.gain.value=0; master.connect(actx.destination);
+    var conv=actx.createConvolver(); conv.buffer=makeIR(actx,1.9);
+    var wet=actx.createGain(); wet.gain.value=0.32; conv.connect(wet); wet.connect(master);
+    var dry=actx.createGain(); dry.gain.value=0.85; dry.connect(master);
+    musicBus={master:master, dry:dry, wet:conv, noise:makeNoise(actx)};
+    score=buildScore();
+    loopStartT=actx.currentTime+0.15; evIdx=0;
+    musicTimer=setInterval(musicTick,25);
+    return actx;
+  }
+
+  function musicTick(){
+    if(!actx||!score||!musicOn) return;
+    if(actx.state==='suspended') return;
+    var now=actx.currentTime;
+    if(loopStartT+score.loop < now-0.02 || loopStartT < now-1.5){
+      loopStartT=now+0.10; evIdx=0;
+    }
+    var look=now+0.18, guard=0;
+    while(guard++<80){
+      var e=score.events[evIdx];
+      if(loopStartT+e.t>look) break;
+      var when=Math.max(loopStartT+e.t, now+0.005);
+      if(e.kind==='bell') bellNode(when,e.f,e.v);
+      else if(e.kind==='bass') bassNode(when,e.f,e.v);
+      else jingleNode(when,e.v);
+      evIdx++;
+      if(evIdx>=score.events.length){ evIdx=0; loopStartT+=score.loop; }
+    }
+  }
+
+  function setMusic(on){
+    var ac=audioInit();
+    if(!ac){ musicOn=false; return; }
+    if(ac.state==='suspended'){ try{ ac.resume(); }catch(e){} }
+    musicOn=on;
+    var now=ac.currentTime;
+    musicBus.master.gain.cancelScheduledValues(now);
+    musicBus.master.gain.setValueAtTime(musicBus.master.gain.value,now);
+    if(on){
+      musicBus.master.gain.linearRampToValueAtTime(0.66,now+1.1);
+      if(loopStartT<now) { loopStartT=now+0.10; evIdx=0; }
+    }else{
+      musicBus.master.gain.linearRampToValueAtTime(0,now+0.30);
+    }
+  }
+
+  /* 浏览器策略：首次用户手势后才能出声，这里自动起播一次 */
+  function firstGesture(){
+    if(!actx && musicOn) setMusic(true);
+    else if(actx && actx.state==='suspended' && musicOn){ try{ actx.resume(); }catch(e){} }
+  }
+  window.addEventListener('pointerdown',firstGesture,{passive:true});
+  window.addEventListener('touchstart',firstGesture,{passive:true});
+  window.addEventListener('keydown',firstGesture);
+
   /* ---------------- 控制 ---------------- */
   var toastEl=document.getElementById('toast'), toastTimer=null;
   function toast(msg){
@@ -726,6 +869,11 @@
         autoRotate=!autoRotate;
         btn.classList.toggle('on',autoRotate);
         btn.classList.toggle('off',!autoRotate);
+      }else if(act==='music'){
+        setMusic(!musicOn);
+        btn.classList.toggle('on',musicOn);
+        btn.classList.toggle('off',!musicOn);
+        if(musicOn) toast('音乐已开启');
       }else if(act==='wish'){
         var p=proj(0,0.96,0);
         burst(p.sx,p.sy,80,240,[C_WHITE,C_STAR,C_CREAM,C_ICE]);
